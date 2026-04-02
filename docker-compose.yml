@@ -1,0 +1,95 @@
+version: '3.8'
+
+services:
+  # База данных
+  postgres:
+    image: postgres:15
+    container_name: robot_postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./postgres-init:/docker-entrypoint-initdb.d
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - robot_net
+
+  # Кэш и очереди
+  redis:
+    image: redis:7-alpine
+    container_name: robot_redis
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    command: redis-server --appendonly yes
+    networks:
+      - robot_net
+
+  # Файловое хранилище (фото/видео)
+  minio:
+    image: minio/minio
+    container_name: robot_minio
+    restart: unless-stopped
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD}
+    ports:
+      - "9000:9000"   # API
+      - "9001:9001"   # Консоль
+    volumes:
+      - minio_data:/data
+    command: server /data --console-address ":9001"
+    networks:
+      - robot_net
+
+  # FastAPI сервер
+
+  api:
+      build:
+        context: ./app
+        args: # Добавь аргументы сборки
+          - BUILDKIT_DNS=8.8.8.8
+      container_name: robot_api
+      restart: unless-stopped
+      # Убери dns из сервиса, добавь в build
+      ports:
+        - "8000:8000"
+      environment:
+        DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+        REDIS_URL: redis://redis:6379
+        MINIO_ENDPOINT: minio:9000
+        MINIO_ACCESS_KEY: ${MINIO_ROOT_USER}
+        MINIO_SECRET_KEY: ${MINIO_ROOT_PASSWORD}
+        GROQ_API_KEYS: ${GROQ_API_KEYS}
+      depends_on:
+        postgres:
+          condition: service_healthy
+        redis:
+          condition: service_started
+        minio:
+          condition: service_started
+      volumes:
+        - ./app:/app
+      networks:
+        - robot_net
+
+networks:
+  robot_net:
+    driver: bridge
+
+volumes:
+  postgres_data:
+  redis_data:
+  minio_data:
+
